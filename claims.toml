@@ -1,0 +1,57 @@
+# Every claim accumfrontier makes, each tied to the artifact that proves it.
+# Verify integrity with ./scripts/gate.sh; reproduce with ./reproduce.sh.
+
+[project]
+name = "accumfrontier"
+summary = "Where fp16 accumulation breaks in a length-N reduction (the sum of products inside every GEMV, attention score, and logit projection), measured against a double oracle on identical fp16-rounded inputs across real inference reduction sizes (head_dim 128, hidden 1536, FFN 8960, vocab 151936) and two sign regimes. Naive fp16 accumulation error grows with N and reaches 0.85 at a vocab-scale same-sign sum (passes 1% by the hidden dimension); naive fp32 stays below 8e-6 everywhere (the measured justification for accumulating in fp32); pairwise and Kahan summation cut fp16 error 44x-1235x where the sum fits in fp16's range (though fp16 summation cannot reach fp32, being floored near 3e-4 by fp16 product rounding); same-sign is up to 26x worse than random-sign because the growing running sum's fp16 gap swallows small addends (a magnitude effect, not per-element). A second wall: at vocab-scale same-sign the true sum (~97000) exceeds fp16 max (65504), so magnitude-preserving summations overflow to inf/nan - the fp16 softmax-denominator scenario, fixable only by a wider accumulator. The sweep is deterministic and reproduces byte-for-byte."
+language = "C++"
+license = "MIT"
+oracles = "double-precision accumulation of the identical fp16-rounded inputs is ground truth; the metric is exact relative error. Inputs are a fixed-seed xorshift PRNG (Box-Muller normals), rounded to _Float16 once and shared by every method. tools/verify.py reproduces the frontier in a SEPARATE fp16 implementation (NumPy float16 via np.add.accumulate), validating it against the 4096-ones-stall, and re-reads the committed frontier.md; it shares no code with the C++ benchmark. No model, no server, no LLM judge."
+
+[[claim]]
+id = "pre-registered-prediction"
+statement = "Four predictions were committed to git in PREREG.md before the sweep ran - fp16 breaks within inference sizes (P1), fp32 is enough (P2), a better algorithm rescues fp16 (P3), it is a magnitude effect (P4). P1, P2, P4 held; P3 held wherever the sum is fp16-representable, and the one non-representable cell (same-sign vocab) failed instead by a distinct, unpredicted range wall - reported as a discovered finding, not backfilled into PREREG. PREREG.md is not edited after results."
+evidence = "PREREG.md (committed before results); README pre-registration section; bench_results/frontier.md."
+status = "verified"
+
+[[claim]]
+id = "fp16-breaks-with-N"
+statement = "Naive fp16 accumulation error grows with reduction length N and breaks at inference-scale reductions: same-sign relative error is 7.5e-4 at N=128, 1.8e-2 at N=1536 (past 1%), 0.23 at N=8960, and 0.85 at N=151936 (vocab). A fp16 accumulator is unsafe for large reductions."
+evidence = "bench_results/frontier.md fp16_naive rows; tools/verify.py asserts C++ same-sign 1536 > 1% and vocab severe, and independently reproduces the growth in NumPy float16."
+status = "verified"
+
+[[claim]]
+id = "fp32-is-enough"
+statement = "Naive fp32 accumulation stays below 8e-6 relative error at every tested N up to the 151936-term vocab reduction, in both sign regimes - four-plus orders of magnitude better than naive fp16. This is the measured justification for the 'accumulate in fp32' rule."
+evidence = "bench_results/frontier.md fp32_naive rows; tools/verify.py asserts every fp32 cell < 1e-3 in both the C++ frontier and the independent NumPy recompute."
+status = "verified"
+
+[[claim]]
+id = "algorithm-rescues-fp16"
+statement = "Where the sum fits in fp16's range, pairwise and Kahan summation rescue fp16: on the random-sign vocab reduction pairwise cuts error 44x (3.4e-2 -> 7.6e-4) and Kahan 96x (-> 3.5e-4); at same-sign N=8960 Kahan is 1235x better than naive. Kahan does not reach fp32 (7.0e-6, ~50x lower) because rounding every product to fp16 is a fixed ~3e-4 floor no fp16 summation can beat. The naive accumulator's problem is the order of additions, not fp16 itself."
+evidence = "bench_results/frontier.md pairwise/kahan vs naive rows; tools/verify.py asserts pairwise and kahan each beat naive by >10x at random-sign vocab."
+status = "verified"
+
+[[claim]]
+id = "magnitude-effect"
+statement = "The damage is a magnitude effect, not a per-element one: same-sign fp16 error far exceeds random-sign at matched N (26x at N=8960: 0.23 vs 9.1e-3). With random signs the running sum stays near zero and the fp16 gap stays small; with same signs the sum grows and the gap swallows each small addend. The products are equally accurate in both regimes."
+evidence = "bench_results/frontier.md same vs random fp16_naive rows; tools/verify.py asserts same-sign >> random-sign in both the C++ frontier and NumPy."
+status = "verified"
+
+[[claim]]
+id = "range-wall"
+statement = "A second, unpredicted failure mode: at vocab-scale same-sign the true sum (~97000) exceeds the largest fp16 value (65504), so magnitude-preserving summations (pairwise, Kahan) overflow to inf/nan while naive fp16 returns a finite but 0.85-wrong answer by stalling below the overflow. This is the fp16 softmax-denominator scenario; no fp16 summation escapes it, the fix is a wider accumulator."
+evidence = "bench_results/frontier.md same-sign vocab pairwise=inf kahan=nan; tools/verify.py asserts these are non-finite; README finding 5."
+status = "verified"
+
+[[claim]]
+id = "no-overclaim"
+statement = "One operation (a length-N reduction), IEEE binary16/binary32/binary64, single-threaded, Apple silicon. No bf16, no SIMD reassociation, no GPU tensor-core accumulation, no claim about what any specific engine does internally (llama.cpp accumulates in fp32 on CPU, correctly per these results). The finding is the error-vs-N frontier and its mechanism, not a bug report."
+evidence = "README limitations + falsifiers; REVIEW.md"
+status = "verified"
+
+[[claim]]
+id = "clean-build"
+statement = "C++ builds with -std=c++20 -O3 -march=native -Wall -Wextra -Werror at zero warnings, the reductions have unit tests (exact tiny case, the 4096-ones-stall mechanism, fp32-vs-double agreement, Kahan beating naive, generator determinism), the Python verifier is ruff-clean and mypy --strict clean, sources are pure ASCII, the independent NumPy verify passes, and no private operating-environment details are present in tracked files."
+evidence = "scripts/gate.sh."
+status = "verified"
