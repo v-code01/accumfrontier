@@ -1,0 +1,7 @@
+*.o
+*.out
+scripts/.leakpatterns
+.venv/
+__pycache__/
+.mypy_cache/
+.ruff_cache/
